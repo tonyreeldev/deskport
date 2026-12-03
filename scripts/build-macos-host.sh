@@ -12,6 +12,9 @@ export DESKPORT_TARGET=macos
 source "$repo/scripts/build-paths.sh"
 source_dir=$(deskport_output_path "${DESKPORT_HOST_SOURCE_DIR:-$DESKPORT_MACOS_BUILD_DIR/sunshine-vendored-source}")
 storage_prepare
+# The storage adapter may derive TMPDIR from an already-isolated TMPDIR and
+# create a nested directory instead; compilers need the exported one to exist.
+mkdir -p "$TMPDIR"
 build_root="$DESKPORT_MACOS_BUILD_DIR"
 build_dir="$build_root/sunshine-vendored-build"
 python3 "$repo/scripts/prepare-host-source.py" "$source_dir"

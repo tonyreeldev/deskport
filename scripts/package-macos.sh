@@ -39,6 +39,8 @@ else
     export DESKPORT_BREW_PREFIX=${DESKPORT_BREW_PREFIX:-/usr/local}
 fi
 qt_bin=${DESKPORT_QT_BIN:-$DESKPORT_BREW_PREFIX/bin}
+# Let dependency relocation find a standalone Qt (for example the official Qt 6.5 SDK).
+export DESKPORT_DEP_LIB_PATHS="${DESKPORT_DEP_LIB_PATHS:+$DESKPORT_DEP_LIB_PATHS:}$(cd "$qt_bin/.." && pwd)/lib"
 # Icon Composer documents need Xcode 26's actool; otherwise ship deskport.icns only.
 if [ -z "${DESKPORT_ICNS_ONLY:-}" ]; then
     if xcrun --find actool >/dev/null 2>&1; then DESKPORT_ICNS_ONLY=0; else DESKPORT_ICNS_ONLY=1; fi

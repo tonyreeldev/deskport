@@ -93,6 +93,9 @@ BrowserHost::BrowserHost(HostManager* host, QObject* parent, const QString& dire
 BrowserHost::~BrowserHost() {
     m_Host->setBrowserTakeover({}, {});
     m_Poll.stop(); m_Gateway.stop();
+    // m_Poll is destroyed before m_Gateway, whose destructor stops again and
+    // emits changed(); that must not reach updatePollTimer() on a dead timer.
+    disconnect(&m_Gateway, nullptr, this, nullptr);
 }
 void BrowserHost::endForTakeover(Completion done) {
     // The page learns why its session ended on its next request.

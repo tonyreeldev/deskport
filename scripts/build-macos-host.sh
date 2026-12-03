@@ -126,6 +126,9 @@ fi
 if [ -n "${DESKPORT_FFMPEG_ROOT:-}" ]; then
     extra+=("-DFFMPEG_PREPARED_BINARIES=$DESKPORT_FFMPEG_ROOT")
 fi
+if [ -n "$dep_prefix" ] && [ -f "$dep_prefix/lib/cmake/LibDataChannel/LibDataChannelConfig.cmake" ]; then
+    extra+=("-DLibDataChannel_DIR=$dep_prefix/lib/cmake/LibDataChannel")
+fi
 if [ -n "${DESKPORT_BOOST_SOURCE_DIR:-}" ]; then
     # Pre-fetched (and, for CMake 4.x, patched) Boost; see scripts/build-macos-deps.sh.
     extra+=("-DFETCHCONTENT_SOURCE_DIR_BOOST=$DESKPORT_BOOST_SOURCE_DIR")

@@ -108,6 +108,27 @@ path.write_text(text.replace(anchor, anchor + 'list(FILTER sources_inc EXCLUDE R
 PY
     touch "$boost_dir/.deskport-patched"
 fi
+# libdatachannel for the browser host transport: same pinned release and
+# options as scripts/build-linux-libdatachannel.sh, static, against the staged
+# OpenSSL so it carries this deployment target.
+ldc_version=0.24.1
+ldc_revision=a02b751917ac8afc8c58dc6f4461d25ff9465d48
+if [ ! -f "$prefix/lib/cmake/LibDataChannel/LibDataChannelConfig.cmake" ]; then
+    ldc_source="$src/libdatachannel-$ldc_version"
+    if [ ! -d "$ldc_source/.git" ]; then
+        rm -rf "$ldc_source"
+        git clone --quiet --branch "v$ldc_version" https://github.com/paullouisageneau/libdatachannel.git "$ldc_source"
+        git -C "$ldc_source" submodule update --quiet --init --recursive
+    fi
+    [ "$(git -C "$ldc_source" rev-parse HEAD)" = "$ldc_revision" ] || { echo "libdatachannel revision mismatch" >&2; exit 1; }
+    cmake -S "$ldc_source" -B "$src/libdatachannel-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET="$macos_min" \
+        -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib -DOPENSSL_ROOT_DIR="$prefix" \
+        -DBUILD_SHARED_LIBS=OFF -DUSE_NICE=OFF -DUSE_GNUTLS=OFF -DUSE_MBEDTLS=OFF \
+        -DNO_EXAMPLES=ON -DNO_TESTS=ON -DNO_WEBSOCKET=ON -DNO_MEDIA=OFF -DENABLE_WARNINGS_AS_ERRORS=OFF
+    cmake --build "$src/libdatachannel-build" -j "$jobs"
+    cmake --install "$src/libdatachannel-build"
+fi
 for library in libavcodec.a libswscale.a libavutil.a libcbs.a; do
     test -f "$prefix/ffmpeg/lib/$library" || { echo "FFmpeg build is missing $library" >&2; exit 1; }
 done

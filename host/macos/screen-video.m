@@ -34,6 +34,7 @@ static BOOL dp_source_hdr(CGDirectDisplayID display) {
     return NO;
 }
 
+API_AVAILABLE(macos(12.3))
 static SCStreamConfiguration *dp_capture_configuration(OSType format, BOOL hdr) {
     SCStreamConfiguration *config = [SCStreamConfiguration new];
     if (format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange) {
@@ -71,6 +72,16 @@ static void dp_set_output_color(CVPixelBufferRef pixels, BOOL hdr) {
     CVBufferSetAttachment(pixels, kCVImageBufferColorPrimariesKey, hdr ? kCVImageBufferColorPrimaries_ITU_R_2020 : kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
     CVBufferSetAttachment(pixels, kCVImageBufferTransferFunctionKey, hdr ? kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ : kCVImageBufferTransferFunction_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
     CVBufferSetAttachment(pixels, kCVImageBufferYCbCrMatrixKey, hdr ? kCVImageBufferYCbCrMatrix_ITU_R_2020 : kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+}
+
+// CVBufferCopyAttachment is macOS 12+; the older getter returns a borrowed value.
+static CFTypeRef dp_copy_attachment(CVBufferRef buffer, CFStringRef key, CVAttachmentMode *mode) CF_RETURNS_RETAINED {
+    if (@available(macOS 12.0, *)) return CVBufferCopyAttachment(buffer, key, mode);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    CFTypeRef value = CVBufferGetAttachment(buffer, key, mode);
+#pragma clang diagnostic pop
+    return value ? CFRetain(value) : NULL;
 }
 
 // Conversion resources have no capture, queue or callback reference. Buffered
@@ -112,7 +123,7 @@ static void dp_set_output_color(CVPixelBufferRef pixels, BOOL hdr) {
     // own native declaration. Never infer HDR from bit depth or a missing tag.
     CFStringRef nativePrimaries = NULL, nativeTransfer = NULL;
     DPColorSource rgbMode = DPColorSourceUnsupported;
-    CFTypeRef rgb = CVBufferCopyAttachment(source, kCVImageBufferCGColorSpaceKey, NULL);
+    CFTypeRef rgb = dp_copy_attachment(source, kCVImageBufferCGColorSpaceKey, NULL);
     if (rgb && CFGetTypeID(rgb) == CGColorSpaceGetTypeID()) {
         CFStringRef name = CGColorSpaceGetName((CGColorSpaceRef)rgb);
         if (name && (CFEqual(name, kCGColorSpaceSRGB) || CFEqual(name, kCGColorSpaceExtendedSRGB))) {
@@ -136,7 +147,7 @@ static void dp_set_output_color(CVPixelBufferRef pixels, BOOL hdr) {
     if (rgbHalf && (!rgbMode || (self.hdr != (rgbMode == DPColorSourceP3PQ || rgbMode == DPColorSource2020PQ)))) return NULL;
     for (int i = 0; i < 3; ++i) {
         if (rgbHalf && i == 2) continue; // RGB has no source YCbCr matrix.
-        CFTypeRef value = CVBufferCopyAttachment(source, keys[i], NULL);
+        CFTypeRef value = dp_copy_attachment(source, keys[i], NULL);
         if (!value) {
             CFTypeRef nativeValue = CMFormatDescriptionGetExtension(CMSampleBufferGetFormatDescription(sample), formatKeys[i]);
             if (nativeValue) value = CFRetain(nativeValue);
@@ -158,7 +169,7 @@ static void dp_set_output_color(CVPixelBufferRef pixels, BOOL hdr) {
             DP_CAPTURE_LOG(@"DeskPort capture: color key %@, image=%@, sample=%@, expected=%@",
                 (__bridge NSString *)keys[i], value ? (__bridge id)value : @"missing",
                 extension ? (__bridge id)extension : @"missing", (__bridge NSString *)values[i]);
-            CFTypeRef rgb = CVBufferCopyAttachment(source, kCVImageBufferCGColorSpaceKey, NULL);
+            CFTypeRef rgb = dp_copy_attachment(source, kCVImageBufferCGColorSpaceKey, NULL);
             if (rgb && CFGetTypeID(rgb) == CGColorSpaceGetTypeID()) {
                 DP_CAPTURE_LOG(@"DeskPort capture: source RGB space %@", (__bridge id)CGColorSpaceGetName((CGColorSpaceRef)rgb));
             }
@@ -241,12 +252,16 @@ CMSampleBufferRef DPCopyCaptureSampleForEncoder(CMSampleBufferRef sample) {
     }
 }
 
+// ScreenCaptureKit (macOS 12.3+) is the primary source. Older systems use
+// CGDisplayStream, which also reports idle frames and dirty rectangles, so a
+// static screen still produces no new pictures.
 @interface DPCapture : NSObject <SCStreamOutput, SCStreamDelegate>
 @property(nonatomic, strong) dispatch_queue_t queue;
+@property(nonatomic) CGDisplayStreamRef displayStream;
 @property(nonatomic, strong) dispatch_semaphore_t signal;
 @property(nonatomic, strong) dispatch_source_t timer;
 @property(nonatomic, strong) id lifecycleObserver;
-@property(nonatomic, strong) SCStream *stream;
+@property(nonatomic, strong) SCStream *stream API_AVAILABLE(macos(12.3));
 @property(nonatomic, copy) FrameCallbackBlock callback;
 @property(nonatomic, assign) CMSampleBufferRef latest;
 @property(nonatomic) double started;
@@ -265,7 +280,8 @@ CMSampleBufferRef DPCopyCaptureSampleForEncoder(CMSampleBufferRef sample) {
 - (CMSampleBufferRef)convertSample:(CMSampleBufferRef)sample CF_RETURNS_RETAINED;
 - (CMSampleBufferRef)bufferSample:(CMSampleBufferRef)sample CF_RETURNS_RETAINED;
 - (void)finish;
-- (void)startDisplay:(CGDirectDisplayID)display configuration:(SCStreamConfiguration *)config;
+- (void)startDisplay:(CGDirectDisplayID)display configuration:(SCStreamConfiguration *)config API_AVAILABLE(macos(12.3));
+- (BOOL)startLegacyDisplay:(CGDirectDisplayID)display width:(int)width height:(int)height frameInterval:(CMTime)interval;
 @end
 
 @implementation DPCapture
@@ -290,13 +306,20 @@ CMSampleBufferRef DPCopyCaptureSampleForEncoder(CMSampleBufferRef sample) {
     self.lifecycleObserver = nil;
     if (self.timer) dispatch_source_cancel(self.timer);
     self.timer = nil;
-    SCStream *stream = self.stream;
-    self.stream = nil;
-    [stream stopCaptureWithCompletionHandler:^(NSError *error) {
-        // Keep the stream alive until asynchronous shutdown completes.
-        (void)stream;
-        (void)error;
-    }];
+    if (@available(macOS 12.3, *)) {
+        SCStream *stream = self.stream;
+        self.stream = nil;
+        [stream stopCaptureWithCompletionHandler:^(NSError *error) {
+            // Keep the stream alive until asynchronous shutdown completes.
+            (void)stream;
+            (void)error;
+        }];
+    }
+    if (self.displayStream) {
+        // The stream's handler releases it once the stop is delivered.
+        CGDisplayStreamStop(self.displayStream);
+        self.displayStream = NULL;
+    }
     if (self.latest) CFRelease(self.latest);
     self.latest = NULL;
     dispatch_semaphore_signal(self.signal);
@@ -334,7 +357,7 @@ CMSampleBufferRef DPCopyCaptureSampleForEncoder(CMSampleBufferRef sample) {
         if (!s || s.finished) return;
         double now = CACurrentMediaTime();
         if (!s.latest && now - s.started >= 5.0) {
-            DP_CAPTURE_LOG(@"DeskPort ScreenCaptureKit: first-frame timeout");
+            DP_CAPTURE_LOG(@"DeskPort capture: first-frame timeout");
             s.failed = YES;
             [s finish];
             return;
@@ -343,7 +366,7 @@ CMSampleBufferRef DPCopyCaptureSampleForEncoder(CMSampleBufferRef sample) {
     });
     dispatch_resume(self.timer);
 }
-- (void)startDisplay:(CGDirectDisplayID)display configuration:(SCStreamConfiguration *)config {
+- (void)startDisplay:(CGDirectDisplayID)display configuration:(SCStreamConfiguration *)config API_AVAILABLE(macos(12.3)) {
     [self startHeartbeat];
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO
         completionHandler:^(SCShareableContent *content, NSError *error) {
@@ -380,7 +403,7 @@ CMSampleBufferRef DPCopyCaptureSampleForEncoder(CMSampleBufferRef sample) {
         });
     }];
 }
-- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error API_AVAILABLE(macos(12.3)) {
     dispatch_async(self.queue, ^{
         if (self.finished) return;
         DP_CAPTURE_LOG(@"DeskPort ScreenCaptureKit: capture stopped (%@)", error);
@@ -416,7 +439,7 @@ CMSampleBufferRef DPCopyCaptureSampleForEncoder(CMSampleBufferRef sample) {
     CMSetAttachment(buffered, DPDeferredConversionKey, (__bridge CFTypeRef)pending, kCMAttachmentMode_ShouldNotPropagate);
     return buffered;
 }
-- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type API_AVAILABLE(macos(12.3)) {
     if (self.finished || type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(sample)) return;
     NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sample, false);
     NSNumber *status = attachments.firstObject[SCStreamFrameInfoStatus];
@@ -437,6 +460,9 @@ CMSampleBufferRef DPCopyCaptureSampleForEncoder(CMSampleBufferRef sample) {
     // Idle samples have no new surface. Never map or compare their pixels.
     if (!status || (status.integerValue != SCFrameStatusComplete && status.integerValue != SCFrameStatusStarted) ||
         !CMSampleBufferGetImageBuffer(sample)) return;
+    [self acceptSample:sample];
+}
+- (void)acceptSample:(CMSampleBufferRef)sample {
     const BOOL deferred = self.targetFormat == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange &&
         self.conversionPaused && self.conversionPaused();
     CMSampleBufferRef converted = deferred ? [self bufferSample:sample] : [self convertSample:sample];
@@ -455,6 +481,80 @@ CMSampleBufferRef DPCopyCaptureSampleForEncoder(CMSampleBufferRef sample) {
     self.latest = converted;
     [self deliver:converted];
 }
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+// CGDisplayStream path for macOS 11 to 12.2 (deprecated, not removed, on 14+).
+- (BOOL)startLegacyDisplay:(CGDirectDisplayID)display width:(int)width height:(int)height frameInterval:(CMTime)interval {
+    if (self.targetFormat != kCVPixelFormatType_32BGRA && self.targetFormat != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        return NO;
+    [self startHeartbeat];
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceITUR_709);
+    NSMutableDictionary *properties = [@{
+        (__bridge id)kCGDisplayStreamShowCursor: @YES,
+        (__bridge id)kCGDisplayStreamQueueDepth: @4,
+        (__bridge id)kCGDisplayStreamPreserveAspectRatio: @YES,
+        (__bridge id)kCGDisplayStreamYCbCrMatrix: (__bridge id)kCGDisplayStreamYCbCrMatrix_ITU_R_709_2,
+        (__bridge id)kCGDisplayStreamMinimumFrameTime: @(CMTIME_IS_VALID(interval) ? CMTimeGetSeconds(interval) : 0.0),
+    } mutableCopy];
+    if (space) properties[(__bridge id)kCGDisplayStreamColorSpace] = (__bridge id)space;
+    __weak DPCapture *weakSelf = self;
+    __block CGDisplayStreamRef owned = NULL;
+    const CMTime duration = interval;
+    CGDisplayStreamRef stream = CGDisplayStreamCreateWithDispatchQueue(display, (size_t)width, (size_t)height,
+        self.targetFormat, (__bridge CFDictionaryRef)properties, self.queue,
+        ^(CGDisplayStreamFrameStatus status, uint64_t displayTime, IOSurfaceRef surface, CGDisplayStreamUpdateRef update) {
+        if (status == kCGDisplayStreamFrameStatusStopped) {
+            DPCapture *s = weakSelf;
+            if (s && !s.finished) {
+                DP_CAPTURE_LOG(@"DeskPort CGDisplayStream: capture stopped");
+                s.failed = YES;
+                [s finish];
+            }
+            if (owned) { CFRelease(owned); owned = NULL; }
+            return;
+        }
+        DPCapture *s = weakSelf;
+        if (!s || s.finished || status != kCGDisplayStreamFrameStatusFrameComplete || !surface) return;
+        // No damaged rectangle means no new picture once a real frame exists.
+        size_t dirty = 0;
+        if (update) CGDisplayStreamUpdateGetRects(update, kCGDisplayStreamUpdateDirtyRects, &dirty);
+        if (update && dirty == 0 && s.latest) return;
+        CVPixelBufferRef pixels = NULL;
+        if (CVPixelBufferCreateWithIOSurface(NULL, surface, NULL, &pixels) != kCVReturnSuccess || !pixels) return;
+        dp_set_output_color(pixels, NO);
+        CMVideoFormatDescriptionRef description = NULL;
+        CMSampleBufferRef sample = NULL;
+        CMSampleTimingInfo timing = {
+            .duration = duration,
+            .presentationTimeStamp = CMClockMakeHostTimeFromSystemUnits(displayTime),
+            .decodeTimeStamp = kCMTimeInvalid,
+        };
+        if (CMVideoFormatDescriptionCreateForImageBuffer(NULL, pixels, &description) == noErr)
+            CMSampleBufferCreateReadyWithImageBuffer(NULL, pixels, description, &timing, &sample);
+        if (description) CFRelease(description);
+        CFRelease(pixels);
+        if (!sample) return;
+        [s acceptSample:sample];
+        CFRelease(sample);
+    });
+    if (space) CGColorSpaceRelease(space);
+    if (!stream) {
+        DP_CAPTURE_LOG(@"DeskPort CGDisplayStream: display unavailable");
+        self.failed = YES;
+        [self finish];
+        return YES; // The owner reads the failure from the signalled capture.
+    }
+    owned = stream;
+    self.displayStream = stream;
+    if (CGDisplayStreamStart(stream) != kCGErrorSuccess) {
+        DP_CAPTURE_LOG(@"DeskPort CGDisplayStream: start failed");
+        self.failed = YES;
+        [self finish];
+    }
+    return YES;
+}
+#pragma clang diagnostic pop
 @end
 
 @interface DPScreenVideo ()
@@ -502,6 +602,32 @@ CMSampleBufferRef DPCopyCaptureSampleForEncoder(CMSampleBufferRef sample) {
     return [self capture:callback conversionPaused:nil];
 }
 - (dispatch_semaphore_t)capture:(FrameCallbackBlock)callback conversionPaused:(BOOL (^)(void))paused {
+    if (@available(macOS 12.3, *)) return [self captureWithScreenCaptureKit:callback conversionPaused:paused];
+    return [self captureWithDisplayStream:callback conversionPaused:paused];
+}
+- (dispatch_semaphore_t)captureWithDisplayStream:(FrameCallbackBlock)callback conversionPaused:(BOOL (^)(void))paused {
+    DPCapture *capture = [[DPCapture alloc] init];
+    capture.targetFormat = self.pixelFormat;
+    capture.hdr = NO; // HDR capture needs ScreenCaptureKit on macOS 15.
+    capture.queue = self.captureQueue;
+    capture.signal = dispatch_semaphore_create(0);
+    capture.callback = callback;
+    capture.conversionPaused = paused;
+    __block BOOL started = NO;
+    dispatch_sync(self.captureQueue, ^{
+        self.captures[[NSValue valueWithPointer:(__bridge const void *)capture.signal]] = capture;
+        started = [capture startLegacyDisplay:self.displayID width:self.frameWidth height:self.frameHeight
+                                frameInterval:self.minFrameDuration];
+        if (!started) [self.captures removeObjectForKey:[NSValue valueWithPointer:(__bridge const void *)capture.signal]];
+    });
+    if (!started) {
+        DP_CAPTURE_LOG(@"DeskPort capture: unsupported pixel format/OS %u", self.pixelFormat);
+        return nil;
+    }
+    DP_CAPTURE_LOG(@"DeskPort capture: CGDisplayStream native updates (macOS before 12.3)");
+    return capture.signal;
+}
+- (dispatch_semaphore_t)captureWithScreenCaptureKit:(FrameCallbackBlock)callback conversionPaused:(BOOL (^)(void))paused API_AVAILABLE(macos(12.3)) {
     SCStreamConfiguration *config = dp_capture_configuration(self.pixelFormat, self.hdrAvailable && self.hdrCaptureAllowed);
     if (!config) {
         DP_CAPTURE_LOG(@"DeskPort capture: unsupported pixel format/OS %u", self.pixelFormat);
@@ -512,8 +638,9 @@ CMSampleBufferRef DPCopyCaptureSampleForEncoder(CMSampleBufferRef sample) {
     config.minimumFrameInterval = self.minFrameDuration;
     config.queueDepth = 3;
     config.showsCursor = YES;
-    config.capturesAudio = NO;
-    config.preservesAspectRatio = YES;
+    if (@available(macOS 13.0, *)) config.capturesAudio = NO;
+    // Before macOS 14 ScreenCaptureKit always letterboxes to preserve the aspect ratio.
+    if (@available(macOS 14.0, *)) config.preservesAspectRatio = YES;
     DPCapture *capture = [[DPCapture alloc] init];
     capture.targetFormat = self.pixelFormat;
     capture.hdr = self.hdrAvailable && self.hdrCaptureAllowed && self.pixelFormat == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;

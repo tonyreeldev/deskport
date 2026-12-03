@@ -109,7 +109,7 @@
  endif()
  
  list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
-+        "-framework ScreenCaptureKit"
++        "-weak_framework ScreenCaptureKit"
 +        "-framework QuartzCore"
 +        "-framework Metal"
          ${APP_KIT_LIBRARY}

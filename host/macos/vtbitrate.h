@@ -68,21 +68,39 @@ inline bool applyRate(VTCompressionSessionRef s, std::int64_t bps, int burst = 1
     return a == noErr && l == noErr;
 }
 
+// The QP bounds are macOS 12 (maximum) and macOS 13 (minimum) properties. On an
+// older system the weak key symbols are NULL, so never read them unguarded;
+// rate control then relies on the bit rate limits alone and a QP request is a
+// successful no-op.
+inline CFStringRef minQpKey() {
+    if (__builtin_available(macOS 13.0, *)) return kVTCompressionPropertyKey_MinAllowedFrameQP;
+    return nullptr;
+}
+
+inline CFStringRef maxQpKey() {
+    if (__builtin_available(macOS 12.0, *)) return kVTCompressionPropertyKey_MaxAllowedFrameQP;
+    return nullptr;
+}
+
 // Raise the minimum frame QP while a slow link is congested; 0 restores the
 // encoder's own choice. This bounds large content-change frames at the cost of
 // fine detail, without changing the negotiated resolution.
 inline bool applyQualityFloor(VTCompressionSessionRef s, int minQp) {
     if (!s || minQp < 0 || minQp > 51) return false;
+    const CFStringRef key = minQpKey();
+    if (!key) return true;
     CFNumberRef value = CFNumberCreate(nullptr, kCFNumberIntType, &minQp);
-    const OSStatus status = VTSessionSetProperty(s, kVTCompressionPropertyKey_MinAllowedFrameQP, value);
+    const OSStatus status = VTSessionSetProperty(s, key, value);
     CFRelease(value);
     return status == noErr;
 }
 
 inline bool applyQualityCeiling(VTCompressionSessionRef s, int maxQp) {
     if (!s || maxQp < 0 || maxQp > 51) return false;
+    const CFStringRef key = maxQpKey();
+    if (!key) return true;
     CFNumberRef value = CFNumberCreate(nullptr, kCFNumberIntType, &maxQp);
-    const OSStatus status = VTSessionSetProperty(s, kVTCompressionPropertyKey_MaxAllowedFrameQP, value);
+    const OSStatus status = VTSessionSetProperty(s, key, value);
     CFRelease(value);
     return status == noErr;
 }
@@ -104,9 +122,9 @@ inline bool applyQualityRange(VTCompressionSessionRef s, int minQp, int maxQp) {
 inline bool apply(VTCompressionSessionRef s, std::int64_t bps, int minQp, std::int64_t previousLimitBps, int burst = 1, int maxQp = -1, double fps = 0) {
     if (!s || bps <= 0 || minQp < 0 || minQp > 51) return false;
     const CFStringRef keys[] = {kVTCompressionPropertyKey_AverageBitRate,
-        kVTCompressionPropertyKey_DataRateLimits, kVTCompressionPropertyKey_MinAllowedFrameQP,
-        kVTCompressionPropertyKey_MaxAllowedFrameQP, kVTCompressionPropertyKey_ExpectedFrameRate};
-    const bool selected[] = {true, true, true, maxQp >= 0, fps > 0};
+        kVTCompressionPropertyKey_DataRateLimits, minQpKey(),
+        maxQpKey(), kVTCompressionPropertyKey_ExpectedFrameRate};
+    const bool selected[] = {true, true, keys[2] != nullptr, maxQp >= 0 && keys[3] != nullptr, fps > 0};
     CFTypeRef previous[5] {};
     bool copied = true;
     for (int i = 0; i < 5; ++i) {

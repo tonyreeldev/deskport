@@ -2,6 +2,12 @@
 # Build the pinned DeskPort host with virtual-display input routing.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
+# The helper scripts need Python 3.12+ (tarfile filters); macOS ships 3.9.
+if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; then
+    for candidate in /opt/homebrew/opt/python@3/bin /usr/local/opt/python@3/bin; do
+        if [ -x "$candidate/python3" ]; then PATH="$candidate:$PATH"; break; fi
+    done
+fi
 export DESKPORT_TARGET=macos
 source "$repo/scripts/build-paths.sh"
 source_dir=$(deskport_output_path "${DESKPORT_HOST_SOURCE_DIR:-$DESKPORT_MACOS_BUILD_DIR/sunshine-vendored-source}")
@@ -40,6 +46,9 @@ fi
 # Libraries rebuilt for the deployment target take precedence over Homebrew bottles,
 # which are built for the build machine's macOS.
 dep_prefix=${DESKPORT_DEP_PREFIX:-}
+# Boost.Locale only needs ICU as an optional backend; macOS iconv covers Sunshine.
+# Intel/older-macOS builds skip it so no host-only ICU build enters the bundle.
+if [ "$arch" = arm64 ]; then boost_locale_icu=${DESKPORT_BOOST_LOCALE_ICU:-ON}; else boost_locale_icu=${DESKPORT_BOOST_LOCALE_ICU:-OFF}; fi
 pc="$build_root/host-pkgconfig"
 mkdir -p "$pc"
 curl_version=$(sed -n 's/^#define LIBCURL_VERSION "\([^"]*\)"/\1/p' "$sdk/usr/include/curl/curlver.h")
@@ -64,7 +73,7 @@ if [ -z "${DESKPORT_FFMPEG_ROOT:-}" ]; then
         ffmpeg_manifest="$repo/host/vendor/sunshine-macos-ffmpeg-$arch.json"
         ffmpeg_needs=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["minimum_macos"])' "$ffmpeg_manifest")
         if python3 -c 'import sys; v=lambda s: tuple(map(int, s.split("."))); sys.exit(v(sys.argv[1]) >= v(sys.argv[2]))' "$macos_min" "$ffmpeg_needs"; then
-            echo "The pinned $arch FFmpeg needs macOS $ffmpeg_needs; build one for $macos_min with scripts/build-macos-ffmpeg.sh and set DESKPORT_FFMPEG_ROOT." >&2
+            echo "The pinned $arch FFmpeg needs macOS $ffmpeg_needs; build one for $macos_min with scripts/build-macos-deps.sh and export what it prints." >&2
             exit 1
         fi
     fi
@@ -121,7 +130,7 @@ export BUILD_VERSION=2026.906.222525 BRANCH=deskport
 cmake -S "$source_dir" -B "$build_dir" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \
     -DCMAKE_OSX_SYSROOT="$sdk" -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET="$macos_min" \
-    -DBUILD_DOCS=OFF -DBUILD_TESTS=OFF -DSUNSHINE_ENABLE_TRAY=OFF \
+    -DBUILD_DOCS=OFF -DBUILD_TESTS=OFF -DSUNSHINE_ENABLE_TRAY=OFF -DBOOST_LOCALE_ENABLE_ICU="$boost_locale_icu" \
     -DOPENSSL_ROOT_DIR="${DESKPORT_OPENSSL_ROOT:-${dep_prefix:-$brew_prefix/opt/openssl@3}}" \
     -DOpus_ROOT_DIR="${DESKPORT_OPUS_ROOT:-${dep_prefix:-$brew_prefix/opt/opus}}" \
     -DICU_ROOT="${DESKPORT_ICU_ROOT:-${dep_prefix:-$brew_prefix/opt/icu4c@78}}" -DSUNSHINE_PUBLISHER_NAME=DeskPort \

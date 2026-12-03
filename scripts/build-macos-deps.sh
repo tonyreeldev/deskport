@@ -1,0 +1,89 @@
+#!/bin/bash
+# Build the host dependencies for an older macOS deployment target.
+#
+# Homebrew bottles and the pinned LizardByte FFmpeg archives are built for a
+# recent macOS (the x86_64 FFmpeg needs 14.0), so a bundle that claims an older
+# LSMinimumSystemVersion cannot ship them. This script produces a prefix with:
+#   - FFmpeg + x264/x265/SVT-AV1/CBS from LizardByte/build-deps at the pinned tag
+#   - miniupnpc (static)
+#   - OpenSSL 3 and Opus from libs/mac (universal, minimum macOS 11)
+# Then export, before scripts/package-macos.sh:
+#   DESKPORT_FFMPEG_ROOT=<prefix>/ffmpeg
+#   DESKPORT_DEP_PREFIX=<prefix>
+#   DESKPORT_DEP_LIB_PATHS=<prefix>/lib
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+arch=${DESKPORT_ARCH:-$(uname -m)}
+macos_min=${DESKPORT_MACOS_MIN:-11.0}
+build_root=${DESKPORT_BUILD_ROOT:-$HOME/mygit/build}
+prefix=${DESKPORT_DEP_PREFIX:-$build_root/deskport-deps/macos${macos_min%%.*}-$arch}
+src=${DESKPORT_DEP_SOURCE_DIR:-$build_root/deskport-deps/src}
+jobs=${DESKPORT_JOBS:-$(sysctl -n hw.ncpu)}
+build_deps_tag=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["release"])' "$repo/host/vendor/sunshine-macos-ffmpeg.json")
+miniupnpc_tag=${DESKPORT_MINIUPNPC_TAG:-miniupnpc_2_3_5}
+for tool in nasm autoconf automake cmake pkg-config git; do
+    command -v "$tool" >/dev/null || { echo "Missing build tool: $tool (brew install nasm autoconf automake libtool ninja)" >&2; exit 1; }
+done
+export MACOSX_DEPLOYMENT_TARGET=$macos_min
+mkdir -p "$prefix/include/opus" "$prefix/lib/pkgconfig" "$src"
+
+# OpenSSL and Opus: reuse the viewer's universal libraries.
+cp -R "$repo/libs/mac/include/openssl" "$prefix/include/"
+cp "$repo"/libs/mac/include/opus*.h "$prefix/include/opus/"
+cp "$repo/libs/mac/lib/libopus.a" "$repo/libs/mac/lib/libssl.3.dylib" "$repo/libs/mac/lib/libcrypto.3.dylib" "$prefix/lib/"
+ln -sf libssl.3.dylib "$prefix/lib/libssl.dylib"
+ln -sf libcrypto.3.dylib "$prefix/lib/libcrypto.dylib"
+openssl_version=$(sed -n 's/^# *define OPENSSL_VERSION_STR "\(.*\)"/\1/p' "$prefix/include/openssl/opensslv.h")
+pc() { # name version libs cflags
+    cat > "$prefix/lib/pkgconfig/$1.pc" <<PC
+prefix=$prefix
+libdir=\${prefix}/lib
+includedir=\${prefix}/include
+Name: $1
+Description: DeskPort dependency for macOS $macos_min
+Version: $2
+Libs: -L\${libdir} $3
+Cflags: $4
+PC
+}
+pc opus 1.5 -lopus "-I\${includedir}/opus"
+pc libcrypto "$openssl_version" -lcrypto "-I\${includedir}"
+pc libssl "$openssl_version" "-lssl -lcrypto" "-I\${includedir}"
+pc openssl "$openssl_version" "-lssl -lcrypto" "-I\${includedir}"
+
+# miniupnpc
+if [ ! -f "$prefix/lib/libminiupnpc.a" ]; then
+    rm -rf "$src/miniupnp"
+    git clone -q --depth 1 --branch "$miniupnpc_tag" https://github.com/miniupnp/miniupnp.git "$src/miniupnp"
+    cmake -S "$src/miniupnp/miniupnpc" -B "$src/miniupnp/build" -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET="$macos_min" \
+        -DUPNPC_BUILD_STATIC=ON -DUPNPC_BUILD_SHARED=OFF -DUPNPC_BUILD_TESTS=OFF -DUPNPC_BUILD_SAMPLE=OFF \
+        -DCMAKE_INSTALL_PREFIX="$prefix"
+    cmake --build "$src/miniupnp/build" -j"$jobs"
+    cmake --install "$src/miniupnp/build"
+fi
+
+# FFmpeg with the encoders Sunshine links, from the same build-deps release
+# as the pinned archive but with this deployment target.
+if [ ! -f "$prefix/ffmpeg/lib/libavcodec.a" ]; then
+    deps="$src/build-deps-$build_deps_tag"
+    if [ ! -d "$deps/.git" ]; then
+        git clone -q --depth 1 --branch "$build_deps_tag" https://github.com/LizardByte/build-deps.git "$deps"
+    fi
+    git -C "$deps" submodule update --init --depth 1 --jobs 4 \
+        third-party/FFmpeg/FFmpeg third-party/FFmpeg/SVT-AV1 third-party/FFmpeg/x264 third-party/FFmpeg/x265_git
+    case "$arch" in arm64) toolchain=arm64-apple-macosx ;; *) toolchain=x86_64-apple-macosx ;; esac
+    PATH="$(brew --prefix libtool 2>/dev/null || echo /usr/local/opt/libtool)/libexec/gnubin:$PATH" \
+    cmake -S "$deps" -B "$deps/build" -G "Unix Makefiles" -DBUILD_ALL=OFF -DBUILD_FFMPEG=ON \
+        -DBUILD_FFMPEG_CUDA_LLVM=OFF -DCMAKE_TOOLCHAIN_FILE="$deps/cmake/toolchains/$toolchain.cmake" \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$macos_min" -DCMAKE_INSTALL_PREFIX="$deps/build/dist" -DPARALLEL_BUILDS="$jobs"
+    make -C "$deps/build" --jobs="$jobs"
+    make -C "$deps/build" install
+    rm -rf "$prefix/ffmpeg"
+    cp -R "$deps/build/dist" "$prefix/ffmpeg"
+fi
+for library in libavcodec.a libswscale.a libavutil.a libcbs.a; do
+    test -f "$prefix/ffmpeg/lib/$library" || { echo "FFmpeg build is missing $library" >&2; exit 1; }
+done
+printf 'export DESKPORT_FFMPEG_ROOT=%q\nexport DESKPORT_DEP_PREFIX=%q\nexport DESKPORT_DEP_LIB_PATHS=%q\n' \
+    "$prefix/ffmpeg" "$prefix" "$prefix/lib"

@@ -4,6 +4,12 @@
 # target; Intel builds default to macOS 11 and Apple Silicon builds to macOS 26.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
+# The helper scripts need Python 3.12+ (tarfile filters); macOS ships 3.9.
+if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; then
+    for candidate in /opt/homebrew/opt/python@3/bin /usr/local/opt/python@3/bin; do
+        if [ -x "$candidate/python3" ]; then PATH="$candidate:$PATH"; break; fi
+    done
+fi
 cd "$repo"
 export DESKPORT_TARGET=macos
 source "$repo/scripts/build-paths.sh"

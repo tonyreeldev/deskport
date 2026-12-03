@@ -132,6 +132,33 @@ fi
 if [ -n "$dep_prefix" ] && [ -f "$dep_prefix/lib/cmake/LibDataChannel/LibDataChannelConfig.cmake" ]; then
     extra+=("-DLibDataChannel_DIR=$dep_prefix/lib/cmake/LibDataChannel")
 fi
+# Apple's libc++ ships floating-point std::to_chars (referenced by every
+# std::format instantiation) only from macOS 13.3. For older targets, compile
+# against a copy of the SDK's availability header that marks just those overloads
+# available, and link host/macos/libcxx-to-chars.cpp, which defines them in the
+# executable. Every other libc++ availability check stays in force.
+if python3 -c 'import sys; v=lambda s: tuple(map(int, s.split("."))); sys.exit(v(sys.argv[1]) >= (13, 3))' "$macos_min"; then
+    compat="$build_root/libcxx-compat"
+    mkdir -p "$compat/include/__configuration"
+    python3 - "$sdk/usr/include/c++/v1/__configuration/availability.h" "$compat/include/__configuration/availability.h" <<'PY'
+import pathlib, sys
+text = pathlib.Path(sys.argv[1]).read_text()
+replacements = {
+    '#define _LIBCPP_AVAILABILITY_HAS_TO_CHARS_FLOATING_POINT _LIBCPP_INTRODUCED_IN_LLVM_14\n':
+        '#define _LIBCPP_AVAILABILITY_HAS_TO_CHARS_FLOATING_POINT 1 // DeskPort: host/macos/libcxx-to-chars.cpp\n',
+    '#define _LIBCPP_AVAILABILITY_TO_CHARS_FLOATING_POINT _LIBCPP_INTRODUCED_IN_LLVM_14_ATTRIBUTE\n':
+        '#define _LIBCPP_AVAILABILITY_TO_CHARS_FLOATING_POINT\n',
+}
+for old, new in replacements.items():
+    assert text.count(old) == 1, 'libc++ availability anchor mismatch: ' + old
+    text = text.replace(old, new)
+pathlib.Path(sys.argv[2]).write_text(text)
+PY
+    xcrun clang++ -std=c++17 -O2 -Wall -Wextra -Werror -arch "$arch" -mmacosx-version-min="$macos_min" \
+        -isystem "$compat/include" -c "$repo/host/macos/libcxx-to-chars.cpp" -o "$compat/libcxx-to-chars.o"
+    extra+=("-DCMAKE_CXX_FLAGS=-isystem $compat/include" "-DCMAKE_OBJCXX_FLAGS=-isystem $compat/include"
+            "-DCMAKE_EXE_LINKER_FLAGS=$compat/libcxx-to-chars.o")
+fi
 if [ -n "${DESKPORT_BOOST_SOURCE_DIR:-}" ]; then
     # Pre-fetched (and, for CMake 4.x, patched) Boost; see scripts/build-macos-deps.sh.
     extra+=("-DFETCHCONTENT_SOURCE_DIR_BOOST=$DESKPORT_BOOST_SOURCE_DIR")

@@ -101,6 +101,8 @@ all            script  patch-host-browser.py  {src}  {repo}/host/browser
 
 # Native packet lifetime fencing (after every stream overlay).
 macos          script  patch-host-macos-shutdown.py  {src}
+# Older deployment targets (Intel / macOS 11): fix version checks around newer APIs.
+macos          script  patch-host-macos-legacy.py    {src}
 
 # Toolchain compatibility for the portable build container (Ubuntu 24.04's
 # libstdc++ lacks ranges::to; only debug formatting changes).

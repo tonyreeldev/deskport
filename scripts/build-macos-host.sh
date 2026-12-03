@@ -28,6 +28,18 @@ if [ "${DESKPORT_HOST_PREPARE_ONLY:-0}" = 1 ]; then
     exit 0
 fi
 sdk=$(xcrun --sdk macosx --show-sdk-path)
+# Target architecture and minimum macOS (see scripts/package-macos.sh).
+arch=${DESKPORT_ARCH:-$(uname -m)}
+if [ "$arch" = arm64 ]; then
+    macos_min=${DESKPORT_MACOS_MIN:-26.0}
+    brew_prefix=${DESKPORT_BREW_PREFIX:-/opt/homebrew}
+else
+    macos_min=${DESKPORT_MACOS_MIN:-11.0}
+    brew_prefix=${DESKPORT_BREW_PREFIX:-/usr/local}
+fi
+# Libraries rebuilt for the deployment target take precedence over Homebrew bottles,
+# which are built for the build machine's macOS.
+dep_prefix=${DESKPORT_DEP_PREFIX:-}
 pc="$build_root/host-pkgconfig"
 mkdir -p "$pc"
 curl_version=$(sed -n 's/^#define LIBCURL_VERSION "\([^"]*\)"/\1/p' "$sdk/usr/include/curl/curlver.h")
@@ -41,13 +53,21 @@ PC
 if [ "${DESKPORT_NIX_DEPS:-0}" = 1 ]; then
     export PKG_CONFIG_PATH="$pc:${PKG_CONFIG_PATH:-}"
 else
-    export PKG_CONFIG_PATH="$pc:/opt/homebrew/lib/pkgconfig:/opt/homebrew/opt/openssl@3/lib/pkgconfig"
+    export PKG_CONFIG_PATH="$pc${dep_prefix:+:$dep_prefix/lib/pkgconfig}:$brew_prefix/lib/pkgconfig:$brew_prefix/opt/openssl@3/lib/pkgconfig"
 fi
 # The vendored Sunshine source is materialized without Git metadata, so its
 # upstream CMake fallback would otherwise download a mutable "latest" FFmpeg
 # archive. Keep the known-compatible macOS archive content-addressed instead.
 if [ -z "${DESKPORT_FFMPEG_ROOT:-}" ]; then
     ffmpeg_manifest="$repo/host/vendor/sunshine-macos-ffmpeg.json"
+    if [ "$arch" != arm64 ]; then
+        ffmpeg_manifest="$repo/host/vendor/sunshine-macos-ffmpeg-$arch.json"
+        ffmpeg_needs=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["minimum_macos"])' "$ffmpeg_manifest")
+        if python3 -c 'import sys; v=lambda s: tuple(map(int, s.split("."))); sys.exit(v(sys.argv[1]) >= v(sys.argv[2]))' "$macos_min" "$ffmpeg_needs"; then
+            echo "The pinned $arch FFmpeg needs macOS $ffmpeg_needs; build one for $macos_min with scripts/build-macos-ffmpeg.sh and set DESKPORT_FFMPEG_ROOT." >&2
+            exit 1
+        fi
+    fi
     ffmpeg_urls=$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m["url"]); print(m.get("mirror", ""))' "$ffmpeg_manifest")
     ffmpeg_sha256=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$ffmpeg_manifest")
     ffmpeg_root="$build_root/ffmpeg-$ffmpeg_sha256"
@@ -100,10 +120,10 @@ fi
 export BUILD_VERSION=2026.906.222525 BRANCH=deskport
 cmake -S "$source_dir" -B "$build_dir" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \
-    -DCMAKE_OSX_SYSROOT="$sdk" -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 \
+    -DCMAKE_OSX_SYSROOT="$sdk" -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET="$macos_min" \
     -DBUILD_DOCS=OFF -DBUILD_TESTS=OFF -DSUNSHINE_ENABLE_TRAY=OFF \
-    -DOPENSSL_ROOT_DIR="${DESKPORT_OPENSSL_ROOT:-/opt/homebrew/opt/openssl@3}" \
-    -DOpus_ROOT_DIR="${DESKPORT_OPUS_ROOT:-/opt/homebrew/opt/opus}" \
-    -DICU_ROOT="${DESKPORT_ICU_ROOT:-/opt/homebrew/opt/icu4c@78}" -DSUNSHINE_PUBLISHER_NAME=DeskPort \
+    -DOPENSSL_ROOT_DIR="${DESKPORT_OPENSSL_ROOT:-${dep_prefix:-$brew_prefix/opt/openssl@3}}" \
+    -DOpus_ROOT_DIR="${DESKPORT_OPUS_ROOT:-${dep_prefix:-$brew_prefix/opt/opus}}" \
+    -DICU_ROOT="${DESKPORT_ICU_ROOT:-${dep_prefix:-$brew_prefix/opt/icu4c@78}}" -DSUNSHINE_PUBLISHER_NAME=DeskPort \
     -DSUNSHINE_PUBLISHER_ISSUE_URL=https://github.com/keithxc/deskport/issues "${extra[@]}"
 cmake --build "$build_dir" --target sunshine -j"${DESKPORT_JOBS:-4}"

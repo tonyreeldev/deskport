@@ -11,12 +11,28 @@ if __name__ == '__main__':
 
 import os
 import pathlib
+import platform
 import plistlib
 import signal
 import subprocess
 import sys
 import tempfile
 
+def mach_o_minimum(path):
+    """Return the packaged slice's minimum macOS as a version tuple, or None."""
+    commands = subprocess.check_output(
+        ['/usr/bin/otool', '-arch', os.environ.get('DESKPORT_ARCH') or platform.machine(), '-l', str(path)],
+        text=True).splitlines()
+    for index, line in enumerate(commands):
+        if line.strip() in ('cmd LC_BUILD_VERSION', 'cmd LC_VERSION_MIN_MACOSX'):
+            for detail in commands[index + 1:index + 6]:
+                field = detail.split()
+                if len(field) == 2 and field[0] in ('minos', 'version'):
+                    return tuple(int(part) for part in field[1].split('.'))
+    return None
+
+minimum_macos = (tuple(int(part) for part in os.environ['DESKPORT_MACOS_MIN'].split('.'))
+                 if os.environ.get('DESKPORT_MACOS_MIN') else None)
 root = pathlib.Path(sys.argv[1]).resolve()
 errors = []
 scratch = (pathlib.Path(os.environ['DESKPORT_TEST_DIR']) if os.environ.get('DESKPORT_TEST_DIR')
@@ -29,11 +45,13 @@ with (root / 'Contents/Info.plist').open('rb') as stream:
 if not info.get('NSMicrophoneUsageDescription', '').strip():
     errors.append('Outer app is missing its microphone usage description')
 resources = root / 'Contents/Resources'
-if info.get('CFBundleIconName') != 'AppIcon':
+# Without Xcode 26's actool the bundle ships only the portable .icns icon.
+icns_only = os.environ.get('DESKPORT_ICNS_ONLY') == '1'
+if not icns_only and info.get('CFBundleIconName') != 'AppIcon':
     errors.append('Outer app is missing its native AppIcon name')
 if info.get('CFBundleIconFile') != 'deskport.icns':
     errors.append('Outer app is missing its portable icon fallback')
-for icon in ('Assets.car', 'deskport.icns'):
+for icon in (('deskport.icns',) if icns_only else ('Assets.car', 'deskport.icns')):
     if not (resources / icon).is_file() or not (resources / icon).stat().st_size:
         errors.append('Outer app is missing its icon resource: ' + icon)
 recovery = root / 'Contents/Library/LaunchDaemons/io.github.keithxc.DeskPort.Recovery.plist'
@@ -66,11 +84,17 @@ for path in root.rglob('*'):
     data = path.read_bytes()
     if b'/nix/store/' in data and (b'/share/i18n/csmapper' in data or b'/lib/i18n/' in data):
         errors.append(f'{path.relative_to(root)}: loads run-time converter data from the build machine')
-    output = subprocess.check_output(['/usr/bin/otool', '-arch', 'arm64', '-L', str(path)], text=True)
+    output = subprocess.check_output(['/usr/bin/otool', '-arch', os.environ.get('DESKPORT_ARCH') or platform.machine(), '-L', str(path)], text=True)
     for line in output.splitlines()[1:]:
         dependency = line.strip().split(' (')[0]
         if dependency.startswith(('/opt/homebrew/', '/usr/local/', '/nix/', '/Users/')):
             errors.append(f'{path.relative_to(root)}: {dependency}')
+    # A library built for a newer macOS than the bundle claims fails to load there.
+    if minimum_macos:
+        required = mach_o_minimum(path)
+        if required and required > minimum_macos:
+            errors.append(f'{path.relative_to(root)}: requires macOS '
+                          f'{".".join(map(str, required))}, above the {os.environ["DESKPORT_MACOS_MIN"]} target')
 host = root / 'Contents/Helpers/Sunshine.app/Contents/MacOS/Sunshine'
 if not host.is_file():
     errors.append('Bundled Sunshine executable is missing')

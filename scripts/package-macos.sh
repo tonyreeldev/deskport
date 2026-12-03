@@ -1,5 +1,7 @@
 #!/bin/bash
-# Build an arm64 application containing the viewer, host and virtual display.
+# Build an application containing the viewer, host and virtual display.
+# DESKPORT_ARCH (default: this Mac's architecture) and DESKPORT_MACOS_MIN select the
+# target; Intel builds default to macOS 11 and Apple Silicon builds to macOS 26.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo"
@@ -14,8 +16,32 @@ if [ "$DESKPORT_SIGN_IDENTITY" = - ] && [ "${DESKPORT_ALLOW_ADHOC:-0}" != 1 ]; t
     echo "Ad-hoc updates invalidate macOS privacy grants. Use a stable signing identity, or set DESKPORT_ALLOW_ADHOC=1 for a disposable build." >&2
     exit 1
 fi
-export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
-qt_bin=${DESKPORT_QT_BIN:-/opt/homebrew/bin}
+if [ -z "${DEVELOPER_DIR:-}" ]; then
+    if [ -d /Applications/Xcode.app/Contents/Developer ]; then
+        DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+    else
+        DEVELOPER_DIR=$(xcode-select -p)
+    fi
+fi
+export DEVELOPER_DIR
+export DESKPORT_ARCH=${DESKPORT_ARCH:-$(uname -m)}
+if [ "$DESKPORT_ARCH" = arm64 ]; then
+    export DESKPORT_MACOS_MIN=${DESKPORT_MACOS_MIN:-26.0}
+    export DESKPORT_BREW_PREFIX=${DESKPORT_BREW_PREFIX:-/opt/homebrew}
+else
+    export DESKPORT_MACOS_MIN=${DESKPORT_MACOS_MIN:-11.0}
+    export DESKPORT_BREW_PREFIX=${DESKPORT_BREW_PREFIX:-/usr/local}
+fi
+qt_bin=${DESKPORT_QT_BIN:-$DESKPORT_BREW_PREFIX/bin}
+# Icon Composer documents need Xcode 26's actool; otherwise ship deskport.icns only.
+if [ -z "${DESKPORT_ICNS_ONLY:-}" ]; then
+    if xcrun --find actool >/dev/null 2>&1; then DESKPORT_ICNS_ONLY=0; else DESKPORT_ICNS_ONLY=1; fi
+fi
+export DESKPORT_ICNS_ONLY
+icon_args=()
+if [ "$DESKPORT_ICNS_ONLY" = 1 ]; then
+    icon_args+=(CONFIG+=deskport_icns_only)
+fi
 # Checkout and dependency-provider paths keep qmake's SDK/tool caches isolated.
 build_dir=$DESKPORT_MACOS_BUILD_DIR
 dist_dir=$DESKPORT_MACOS_DIST_DIR
@@ -42,21 +68,24 @@ rmdir "$probe_dir"
     cd "$build_dir"
     # Refresh subprojects too: app/Info.plist is generated during qmake.
     "$qt_bin/qmake" -r "$repo/moonlight-qt.pro" CONFIG+=release CONFIG-=debug_and_release \
-        QMAKE_APPLE_DEVICE_ARCHS=arm64 QMAKE_MACOSX_DEPLOYMENT_TARGET=26.0 \
+        "QMAKE_APPLE_DEVICE_ARCHS=$DESKPORT_ARCH" "QMAKE_MACOSX_DEPLOYMENT_TARGET=$DESKPORT_MACOS_MIN" \
         QMAKE_CC=/usr/bin/clang QMAKE_CXX=/usr/bin/clang++ \
-        "QMAKE_XCODE_DEVELOPER_PATH=$DEVELOPER_DIR" ${qml_args[@]+"${qml_args[@]}"}
+        "QMAKE_XCODE_DEVELOPER_PATH=$DEVELOPER_DIR" ${qml_args[@]+"${qml_args[@]}"} ${icon_args[@]+"${icon_args[@]}"}
     make -j"${DESKPORT_JOBS:-4}"
 )
 bash scripts/build-macos-host.sh
-xcrun clang -mmacosx-version-min=26.0 -fobjc-arc -framework Foundation -framework CoreGraphics -framework ApplicationServices -framework AppKit \
+xcrun clang -arch "$DESKPORT_ARCH" -mmacosx-version-min="$DESKPORT_MACOS_MIN" -fobjc-arc -framework Foundation -framework CoreGraphics -framework ApplicationServices -framework AppKit \
     host/macos/display-helper.m -o "$build_dir/deskport-display"
-xcrun clang++ -std=c++17 -Wall -Wextra -Werror host/macos/recovery-helper.cpp -o "$build_dir/deskport-recovery"
+xcrun clang++ -arch "$DESKPORT_ARCH" -mmacosx-version-min="$DESKPORT_MACOS_MIN" -std=c++17 -Wall -Wextra -Werror host/macos/recovery-helper.cpp -o "$build_dir/deskport-recovery"
 stage=$(mktemp -d "$dist_dir/.package.XXXXXX")
 zip_check=
 trap 'chmod -R u+w "$stage" 2>/dev/null || true; rm -rf "$stage"; if [ -n "${zip_check:-}" ]; then rm -rf "$zip_check"; fi' EXIT
 app="$stage/DeskPort.app"
 ditto "$build_dir/app/DeskPort.app" "$app"
 chmod -R u+w "$app"
+if [ "$DESKPORT_ICNS_ONLY" = 1 ]; then
+    /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$app/Contents/Info.plist" 2>/dev/null || true
+fi
 if [ -n "${DESKPORT_TEST_BUILD_ID:-}" ]; then
     /usr/libexec/PlistBuddy -c "Add :DeskPortTestBuildID string $DESKPORT_TEST_BUILD_ID" "$app/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Add :DeskPortSourceRevision string $(git rev-parse HEAD)" "$app/Contents/Info.plist"
@@ -116,12 +145,12 @@ python3 scripts/check-macos-bundle.py "$app"
 rm -rf "$dist_dir/DeskPort.app"
 ditto "$app" "$dist_dir/DeskPort.app"
 ln -s /Applications "$stage/Applications"
-hdiutil create -volname DeskPort -srcfolder "$stage" -ov -format UDZO "$dist_dir/DeskPort-${version}-macos-arm64.dmg"
-shasum -a 256 "$dist_dir/DeskPort-${version}-macos-arm64.dmg"
+hdiutil create -volname DeskPort -srcfolder "$stage" -ov -format UDZO "$dist_dir/DeskPort-${version}-macos-${DESKPORT_ARCH}.dmg"
+shasum -a 256 "$dist_dir/DeskPort-${version}-macos-${DESKPORT_ARCH}.dmg"
 # Nix fetches this zip and extracts it with Info-ZIP unzip, which writes
 # AppleDouble entries as literal "._" files inside the sealed bundle. Store no
 # extended attributes, and verify the bundle the way Nix will unpack it.
-zip="$dist_dir/DeskPort-${version}-macos-arm64.zip"
+zip="$dist_dir/DeskPort-${version}-macos-${DESKPORT_ARCH}.zip"
 rm -f "$zip"
 ditto -c -k --norsrc --noextattr --noacl --keepParent "$dist_dir/DeskPort.app" "$zip"
 zip_check=$(mktemp -d "$dist_dir/.zip-check.XXXXXX")

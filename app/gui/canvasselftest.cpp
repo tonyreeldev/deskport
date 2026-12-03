@@ -40,7 +40,12 @@ int runCanvasSelfTest(int argc, char** argv) {
 #endif
     QQuickWindow window;
 #ifdef Q_OS_MACOS
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
     window.setFlags(Qt::Window | Qt::ExpandedClientAreaHint | Qt::NoTitleBarBackgroundHint);
+#else
+    // Qt < 6.9 has no client-area hints; MacTitleBar extends the content natively.
+    window.setFlags(Qt::Window);
+#endif
     MacTitleBar titleBar;
     titleBar.attach(&window);
 #endif

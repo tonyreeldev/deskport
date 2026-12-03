@@ -6,6 +6,7 @@ Run separately on each application before nesting and signing its bundle.
 import hashlib
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,11 @@ import sys
 app = Path(sys.argv[1]).resolve()
 frameworks = app / 'Contents/Frameworks'
 frameworks.mkdir(exist_ok=True)
+# Inspect the slice for the architecture being packaged (arm64 upstream, x86_64 on Intel).
+arch = os.environ.get('DESKPORT_ARCH') or platform.machine()
+brew = Path(os.environ.get('DESKPORT_BREW_PREFIX') or ('/opt/homebrew' if arch == 'arm64' else '/usr/local'))
+# Extra library directories (for example dependencies rebuilt for an older deployment target).
+extra_libs = [Path(p) for p in os.environ.get('DESKPORT_DEP_LIB_PATHS', '').split(':') if p]
 magic = {b'\xfe\xed\xfa\xce', b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca'}
 
 def file_digest(path):
@@ -84,7 +90,7 @@ def build_machine_iconv(path):
 
 def loader_rpaths(binary):
     commands = subprocess.check_output(
-        ['otool', '-arch', 'arm64', '-l', str(binary)], text=True).splitlines()
+        ['otool', '-arch', arch, '-l', str(binary)], text=True).splitlines()
     paths = []
     for index, line in enumerate(commands):
         if line.strip() == 'cmd LC_RPATH':
@@ -126,10 +132,10 @@ def resolve(dep, binary):
         if source_binary != binary:
             raise RuntimeError(f'Cannot resolve {dep} from original source {source_binary}')
     suffix = dep.removeprefix('@rpath/').removeprefix('@loader_path/')
-    for candidate in [frameworks / suffix, Path('/opt/homebrew/lib') / suffix, Path(dep)]:
+    for candidate in [frameworks / suffix, *[d / suffix for d in extra_libs], brew / 'lib' / suffix, Path(dep)]:
         if candidate.exists():
             return candidate.resolve()
-    for candidate in Path('/opt/homebrew/opt').glob('*/lib/' + suffix):
+    for candidate in (brew / 'opt').glob('*/lib/' + suffix):
         if candidate.exists():
             return candidate.resolve()
     raise RuntimeError(f'Cannot resolve {dep} from {binary}')
@@ -142,9 +148,9 @@ while True:
     for binary in pending:
         binary.chmod(binary.stat().st_mode | 0o200)
         identity = subprocess.check_output(
-            ['otool', '-arch', 'arm64', '-D', str(binary)], text=True).splitlines()
+            ['otool', '-arch', arch, '-D', str(binary)], text=True).splitlines()
         current_identity = identity[1].strip() if len(identity) > 1 else None
-        output = subprocess.check_output(['otool', '-arch', 'arm64', '-L', str(binary)], text=True)
+        output = subprocess.check_output(['otool', '-arch', arch, '-L', str(binary)], text=True)
         edits = []
         for line in output.splitlines()[1:]:
             dep = line.strip().split(' (')[0]
@@ -188,7 +194,7 @@ while True:
             desired_identity = '@rpath/' + str(binary.relative_to(frameworks))
             if identity[1].strip() != desired_identity:
                 edits.extend(['-id', desired_identity])
-        commands = subprocess.check_output(['otool', '-arch', 'arm64', '-l', str(binary)], text=True).splitlines()
+        commands = subprocess.check_output(['otool', '-arch', arch, '-l', str(binary)], text=True).splitlines()
         for index, line in enumerate(commands):
             if line.strip() == 'cmd LC_RPATH':
                 path = commands[index + 2].strip().removeprefix('path ').split(' (offset')[0]

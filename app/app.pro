@@ -726,7 +726,11 @@ macx {
     # Create Info.plist in object dir with the correct version string
     DISPLAY_VERSION = $$cat(version.txt)
     BUNDLE_VERSION = $$section(DISPLAY_VERSION, -, 0, 0)
-    system(sed -e 's/NUMERIC_VERSION/$$BUNDLE_VERSION/g' -e 's/DISPLAY_VERSION/$$DISPLAY_VERSION/g' $$PWD/Info.plist > $$OUT_PWD/Info.plist)|error("Cannot generate Info.plist")
+    # LSMinimumSystemVersion follows the deployment target (26.0 upstream, 11.0 for Intel builds).
+    isEmpty(QMAKE_MACOSX_DEPLOYMENT_TARGET): error("QMAKE_MACOSX_DEPLOYMENT_TARGET is not set")
+    PLIST_ICON_NAME = AppIcon
+    deskport_icns_only: PLIST_ICON_NAME =
+    system(sed -e 's/NUMERIC_VERSION/$$BUNDLE_VERSION/g' -e 's/DISPLAY_VERSION/$$DISPLAY_VERSION/g' -e 's/MINIMUM_MACOS_VERSION/$$QMAKE_MACOSX_DEPLOYMENT_TARGET/g' -e 's/NATIVE_ICON_NAME/$$PLIST_ICON_NAME/g' $$PWD/Info.plist > $$OUT_PWD/Info.plist)|error("Cannot generate Info.plist")
 
     QMAKE_INFO_PLIST = $$OUT_PWD/Info.plist
 
@@ -739,6 +743,8 @@ macx {
     QMAKE_BUNDLE_DATA += APP_BUNDLE_RESOURCES APP_BUNDLE_PLIST
 
     # Compile native default/dark/clear materials; Qt must not flatten this icon.
+    # Needs Xcode 26's actool; CONFIG+=deskport_icns_only ships deskport.icns alone.
+    !deskport_icns_only {
     APP_ICON_OUTPUT = $$OUT_PWD/app-icon
     app_icon.target = app-icon/Assets.car
     app_icon.depends = $$PWD/AppIcon.icon/icon.json $$files($$PWD/AppIcon.icon/Assets/*.svg) $$PWD/../scripts/compile-macos-icon.sh
@@ -748,6 +754,7 @@ macx {
     APP_BUNDLE_NATIVE_ICON.files = $$APP_ICON_OUTPUT/Assets.car
     APP_BUNDLE_NATIVE_ICON.path = Contents/Resources
     QMAKE_BUNDLE_DATA += APP_BUNDLE_NATIVE_ICON
+    }
 
     !disable-prebuilts {
         APP_BUNDLE_FRAMEWORKS.files = $$files(../libs/mac/Frameworks/*.framework, true) $$files(../libs/mac/lib/*.dylib, true)

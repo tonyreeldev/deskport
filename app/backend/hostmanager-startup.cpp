@@ -133,6 +133,14 @@ QString HostManager::unattendedStatus() const {
     return tr("Recovery needs attention. Check login startup and background permissions.");
 }
 
+bool HostManager::unattendedSupported() const {
+#ifdef Q_OS_MACOS
+    return deskPortUnattendedSupported();
+#else
+    return false;
+#endif
+}
+
 void HostManager::refreshUnattended() {
 #ifdef Q_OS_MACOS
     if (!m_Isolated) m_UnattendedServiceStatus = unattendedEnabled() ? deskPortUnattendedServiceStatus() : 0;

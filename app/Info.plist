@@ -9,7 +9,7 @@
 	<key>CFBundleIconFile</key>
 	<string>deskport.icns</string>
 	<key>CFBundleIconName</key>
-	<string>AppIcon</string>
+	<string>NATIVE_ICON_NAME</string>
 	<key>CFBundleIdentifier</key>
 	<string>io.github.keithxc.DeskPort</string>
 	<key>NSHighResolutionCapable</key>
@@ -19,7 +19,7 @@
 	<key>CFBundleSignature</key>
 	<string>????</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>26.0</string>
+	<string>MINIMUM_MACOS_VERSION</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<!-- 常驻托盘服务：不占 Dock，入口只有状态栏那个图标。 -->

@@ -37,6 +37,7 @@ class HostManager : public QObject {
     Q_PROPERTY(int basePort READ basePort NOTIFY changed)
     Q_PROPERTY(bool canPair READ canPair NOTIFY changed)
     Q_PROPERTY(bool unattendedEnabled READ unattendedEnabled NOTIFY changed)
+    Q_PROPERTY(bool unattendedSupported READ unattendedSupported CONSTANT)
     Q_PROPERTY(bool unattendedNeedsApproval READ unattendedNeedsApproval NOTIFY changed)
     Q_PROPERTY(QString unattendedStatus READ unattendedStatus NOTIFY changed)
     Q_PROPERTY(bool loginStart READ loginStart NOTIFY changed)
@@ -105,6 +106,7 @@ public:
     bool loginStartManaged() const;
     Q_INVOKABLE void setLoginStart(bool enabled);
     bool unattendedEnabled() const;
+    bool unattendedSupported() const;
     bool unattendedNeedsApproval() const;
     QString unattendedStatus() const;
     Q_INVOKABLE void setUnattended(bool enabled);

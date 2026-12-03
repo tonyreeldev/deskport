@@ -1,0 +1,8 @@
+{
+  "source": "LizardByte/build-deps",
+  "release": "v2026.910.121303",
+  "asset": "Darwin-x86_64-ffmpeg.tar.gz",
+  "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.910.121303/Darwin-x86_64-ffmpeg.tar.gz",
+  "sha256": "cb63a85c4599d94b547d68b240d96c6cc146eba33e6bf22b4d591a1bf52ecfc7",
+  "minimum_macos": "14.0"
+}

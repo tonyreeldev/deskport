@@ -42,7 +42,8 @@ ApplicationWindow {
     Binding {
         target: window; property: "flags"
         when: !window.keepWaylandFrameless
-        value: window.unifiedTitleBar ? (Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint)
+        // Qt < 6.9 lacks these hints (undefined -> 0); MacTitleBar extends the content natively.
+        value: window.unifiedTitleBar ? (Qt.Window | (Qt.ExpandedClientAreaHint || 0) | (Qt.NoTitleBarBackgroundHint || 0))
                                      : (window.streamTitleBarHidden ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window)
     }
     Connections {

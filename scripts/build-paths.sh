@@ -64,7 +64,7 @@ if [ "${DESKPORT_NIX_DEPS:-0}" = 1 ]; then
 else
     deskport_macos_provider=homebrew
 fi
-deskport_macos_root="$DESKPORT_CHECKOUT_BUILD_ROOT/macos-arm64.noindex/$deskport_macos_provider"
+deskport_macos_root="$DESKPORT_CHECKOUT_BUILD_ROOT/macos-${DESKPORT_ARCH:-$(uname -m)}.noindex/$deskport_macos_provider"
 if [ -n "${DESKPORT_RUN_ID:-}" ]; then
     # Managed runs have one canonical layout. Legacy per-path overrides remain
     # supported only for callers which do not opt into a managed run.

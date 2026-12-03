@@ -80,7 +80,7 @@ if [ ! -f "$prefix/ffmpeg/lib/libavcodec.a" ]; then
     make -C "$deps/build" --jobs="$jobs"
     make -C "$deps/build" install
     rm -rf "$prefix/ffmpeg"
-    cp -R "$deps/build/dist" "$prefix/ffmpeg"
+    cp -R "$deps/build/dist/ffmpeg" "$prefix/ffmpeg"
 fi
 for library in libavcodec.a libswscale.a libavutil.a libcbs.a; do
     test -f "$prefix/ffmpeg/lib/$library" || { echo "FFmpeg build is missing $library" >&2; exit 1; }

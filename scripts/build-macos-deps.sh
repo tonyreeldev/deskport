@@ -82,8 +82,34 @@ if [ ! -f "$prefix/ffmpeg/lib/libavcodec.a" ]; then
     rm -rf "$prefix/ffmpeg"
     cp -R "$deps/build/dist/ffmpeg" "$prefix/ffmpeg"
 fi
+# Boost: the pinned release, patched so Boost.Locale configures with CMake 4.x
+# (its header source_group(TREE) also lists include/boost/locale.hpp, outside
+# the tree). Sunshine's FetchContent uses it through FETCHCONTENT_SOURCE_DIR_BOOST.
+boost_cmake=$(mktemp -d)/Boost_Sunshine.cmake
+tar -xzOf "$repo/host/vendor/sunshine.tar.gz" cmake/dependencies/Boost_Sunshine.cmake > "$boost_cmake"
+boost_version=$(sed -n 's/^set(BOOST_VERSION "\(.*\)")/\1/p' "$boost_cmake")
+boost_sha256=$(sed -n 's/^ *set(BOOST_HASH "SHA256=\(.*\)")/\1/p' "$boost_cmake")
+boost_dir="$src/boost-$boost_version"
+if [ ! -f "$boost_dir/.deskport-patched" ]; then
+    rm -rf "$boost_dir" "$src/boost-$boost_version-cmake.tar.xz"
+    /usr/bin/curl --fail --location --retry 3 --output "$src/boost-$boost_version-cmake.tar.xz" \
+        "https://github.com/boostorg/boost/releases/download/boost-$boost_version/boost-$boost_version-cmake.tar.xz"
+    [ "$(shasum -a 256 "$src/boost-$boost_version-cmake.tar.xz" | awk '{print $1}')" = "$boost_sha256" ] || {
+        echo "Boost $boost_version checksum mismatch" >&2; exit 1; }
+    mkdir -p "$boost_dir"
+    tar -xJf "$src/boost-$boost_version-cmake.tar.xz" -C "$boost_dir" --strip-components 1
+    python3 - "$boost_dir/libs/locale/CMakeLists.txt" <<'PY'
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+text = path.read_text()
+anchor = 'list(FILTER sources_inc EXCLUDE REGEX "^src/")\n'
+assert text.count(anchor) == 1, 'Boost.Locale anchor mismatch'
+path.write_text(text.replace(anchor, anchor + 'list(FILTER sources_inc EXCLUDE REGEX "locale\\\\.hpp$")\n'))
+PY
+    touch "$boost_dir/.deskport-patched"
+fi
 for library in libavcodec.a libswscale.a libavutil.a libcbs.a; do
     test -f "$prefix/ffmpeg/lib/$library" || { echo "FFmpeg build is missing $library" >&2; exit 1; }
 done
-printf 'export DESKPORT_FFMPEG_ROOT=%q\nexport DESKPORT_DEP_PREFIX=%q\nexport DESKPORT_DEP_LIB_PATHS=%q\n' \
-    "$prefix/ffmpeg" "$prefix" "$prefix/lib"
+printf 'export DESKPORT_FFMPEG_ROOT=%q\nexport DESKPORT_DEP_PREFIX=%q\nexport DESKPORT_DEP_LIB_PATHS=%q\nexport DESKPORT_BOOST_SOURCE_DIR=%q\n' \
+    "$prefix/ffmpeg" "$prefix" "$prefix/lib" "$boost_dir"

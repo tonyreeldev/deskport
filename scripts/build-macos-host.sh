@@ -126,6 +126,10 @@ fi
 if [ -n "${DESKPORT_FFMPEG_ROOT:-}" ]; then
     extra+=("-DFFMPEG_PREPARED_BINARIES=$DESKPORT_FFMPEG_ROOT")
 fi
+if [ -n "${DESKPORT_BOOST_SOURCE_DIR:-}" ]; then
+    # Pre-fetched (and, for CMake 4.x, patched) Boost; see scripts/build-macos-deps.sh.
+    extra+=("-DFETCHCONTENT_SOURCE_DIR_BOOST=$DESKPORT_BOOST_SOURCE_DIR")
+fi
 export BUILD_VERSION=2026.906.222525 BRANCH=deskport
 cmake -S "$source_dir" -B "$build_dir" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \

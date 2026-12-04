@@ -138,6 +138,11 @@ def resolve(dep, binary):
     for candidate in (brew / 'opt').glob('*/lib/' + suffix):
         if candidate.exists():
             return candidate.resolve()
+    # Libraries staged for an older deployment target (scripts/build-macos-deps.sh)
+    # keep install names such as @loader_path/../Frameworks/NAME; find them by name.
+    for candidate in [d / Path(suffix).name for d in extra_libs]:
+        if candidate.exists():
+            return candidate.resolve()
     raise RuntimeError(f'Cannot resolve {dep} from {binary}')
 
 processed = set()

@@ -128,7 +128,7 @@ private slots:
         QVERIFY2(dir.isValid(), qPrintable("Fixture directory is not writable: " + fixtureTemplate()));
         QLocalServer server;
         server.setSocketOptions(QLocalServer::UserAccessOption);
-        const auto name = "deskport-sessions-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto name = "dp-s-" + QUuid::createUuid().toString(QUuid::Id128).left(16);
         QVERIFY2(server.listen(name), qPrintable(QString("Private session socket unavailable (%1 bytes): %2")
             .arg(QFile::encodeName(QDir::tempPath() + '/' + name).size()).arg(server.errorString())));
     }

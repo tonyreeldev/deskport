@@ -14,6 +14,7 @@
 #include <QProcessEnvironment>
 #include <QTimer>
 #include <QUuid>
+#include <QDebug>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
@@ -24,11 +25,18 @@ QByteArray frame(const QJsonObject& value) { return QJsonDocument(value).toJson(
 MultiSessions::MultiSessions(PeerManager* peers, QByteArray certificate, QByteArray key, QObject* parent)
     : QObject(parent), m_Certificate(certificate), m_Key(key), m_Peers(peers) {
     m_Identity = SessionGraph::identity(QSslCertificate(m_Certificate));
-    m_Server.setSocketOptions(QLocalServer::UserAccessOption);
-    m_Server.listen(QStringLiteral("deskport-sessions-") + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    // Keep socket names short. On macOS they live in the per-user temporary
+    // directory (about 49 characters) and sun_path holds only 104 bytes. With
+    // Qt 6.5 (the macOS 11 build) a "deskport-sessions-<uuid>" name there did
+    // not bind, so every desktop connection ended before its worker started.
+    auto listen = [](QLocalServer& server, const QString& prefix) {
+        server.setSocketOptions(QLocalServer::UserAccessOption);
+        const auto name = prefix + QUuid::createUuid().toString(QUuid::Id128).left(16);
+        if (!server.listen(name)) qWarning() << "Session socket unavailable:" << name << server.errorString();
+    };
+    listen(m_Server, QStringLiteral("dp-s-"));
     connect(&m_Server, &QLocalServer::newConnection, this, &MultiSessions::accept);
-    m_VideoServer.setSocketOptions(QLocalServer::UserAccessOption);
-    m_VideoServer.listen(QStringLiteral("deskport-video-") + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    listen(m_VideoServer, QStringLiteral("dp-v-"));
     connect(&m_VideoServer, &QLocalServer::newConnection, this, &MultiSessions::acceptVideo);
 }
 MultiSessions::~MultiSessions() {

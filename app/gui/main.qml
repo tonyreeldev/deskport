@@ -23,7 +23,16 @@ ApplicationWindow {
     id: window
     LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
     LayoutMirroring.childrenInherit: true
-    title: "DeskPort"
+    // While a session is shown, name its device so several windows and the
+    // window list tell sessions apart; connecting sessions are named as well.
+    title: {
+        if (canvasVisible) {
+            var rows = sessionManager.sessions
+            for (var i = 0; i < rows.length; ++i)
+                if (rows[i].id === sessionManager.selectedId && rows[i].name) return rows[i].name + " — DeskPort"
+        }
+        return "DeskPort"
+    }
     // macOS: one top bar. The content extends under the title bar and the window
     // buttons sit at the left of DeskPort's own top bar (see mactitlebar.mm).
     readonly property bool unifiedTitleBar: Qt.platform.os === "osx"

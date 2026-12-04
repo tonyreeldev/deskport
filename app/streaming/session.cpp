@@ -669,6 +669,20 @@ Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *prefere
 {
     m_TrafficReceivedBase = DpTrafficReceived() + DeskPortTraffic::clipboardReceived().load(std::memory_order_relaxed);
     m_TrafficSentBase = DpTrafficSent() + DeskPortTraffic::clipboardSent().load(std::memory_order_relaxed);
+    // A Windows host that offers only H.264 has no hardware encoder (any
+    // NVENC, AMF or Quick Sync GPU adds HEVC or AV1) and encodes with libx264.
+    // Resizing its virtual display mid-session has left such hosts recreating
+    // the capture in a loop until the host application hung, so stream them
+    // at the fixed resolution. Only this session's snapshot changes; the saved
+    // device preference is untouched. macOS hosts may advertise H.264 alone
+    // while encoding in hardware, so they are not affected.
+    if (m_Preferences->adaptiveResolution &&
+        m_Computer->operatingSystem.contains(QStringLiteral("Windows"), Qt::CaseInsensitive) &&
+        (m_Computer->serverCodecModeSupport & SCM_MASK_H264) &&
+        !(m_Computer->serverCodecModeSupport & (SCM_MASK_HEVC | SCM_MASK_AV1))) {
+        qInfo() << "Host" << m_Computer->name << "encodes in software; using the fixed resolution instead of fitting the window";
+        m_Preferences->adaptiveResolution = false;
+    }
     connect(this, &Session::transportCleanupFinished, this, [this] {
         m_Lifetime.cleanupFinished();
     }, Qt::QueuedConnection);

@@ -807,6 +807,9 @@ int main(int argc, char *argv[])
         CanvasBridge::setVideoTransport(qEnvironmentVariable("DESKPORT_VIDEO_ENDPOINT"), token);
         qunsetenv("DESKPORT_SESSION_ENDPOINT"); qunsetenv("DESKPORT_SESSION_TOKEN");
         if (endpoint.isEmpty() || token.isEmpty() || app.arguments().size() != 4) return 2;
+        // The worker returns before the shell's translation setup below, so
+        // its own status text ("Adjusting resolution…") was always English.
+        StreamingPreferences::get()->retranslate();
         app.setQuitOnLastWindowClosed(false);
         SessionWorker worker(endpoint, token, app.arguments().at(2), app.arguments().at(3));
         return worker.run();

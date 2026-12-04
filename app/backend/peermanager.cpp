@@ -530,6 +530,10 @@ bool PeerManager::acceptMetadata(Link* link, const QJsonObject& metadata) {
     // Rebinding replaces the primary endpoint but keeps locally configured fallbacks.
     const QJsonObject merged{{"address", address}, {"addresses", QJsonArray::fromStringList(peerAddresses(previous).mid(1))}};
     setPeerAddresses(link->peer, peerAddresses(merged));
+    // The automatic fallback is local state, never a remote advertisement.
+    link->peer.remove("autoAddress");
+    if (previous.contains("autoAddress")) link->peer["autoAddress"] = previous["autoAddress"];
+    if (!clientOnly) rememberFallbackAddress(link->peer, fallbackAddress(link->socket->peerAddress()));
     link->peer["requestedAddress"] = link->requestedAddress;
     link->peer["clientCert"] = QString::fromUtf8(link->socket->peerCertificate().toPem());
     return true;
@@ -568,8 +572,13 @@ void PeerManager::receive(Link* link, const QJsonObject& message) {
                 QSslCertificate(current["hostCert"].toString().toUtf8())) {
             fail(link, tr("Endpoint refresh rejected")); return;
         }
-        if (port != current["hostPort"].toInt()) {
-            auto updated = current; updated["hostPort"] = port;
+        auto updated = current;
+        bool refreshed = false;
+        if (port != current["hostPort"].toInt()) { updated["hostPort"] = port; refreshed = true; }
+        // A refresh through the saved name records where that name now leads.
+        if (link->refreshAddress.compare(current["address"].toString(), Qt::CaseInsensitive) == 0 &&
+            rememberFallbackAddress(updated, fallbackAddress(link->socket->peerAddress()))) refreshed = true;
+        if (refreshed) {
             // Preserve the contacted entry, which may be independently forwarded.
             // The advertised listener is not a replacement for that working route.
             m_Peers[link->expectedFingerprint] = updated;

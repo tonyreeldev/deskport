@@ -103,6 +103,8 @@ bool PeerManager::editPeer(const QString& fp, const QString& nameValue,
     peer["hostPort"] = hostPort; peer["bindingPort"] = bindingPort;
     peer["requestedAddress"] = (address.contains(':') ? "[" + address + "]" : address) + ":" + QString::number(bindingPort);
     peer.remove("resolvedAddress");
+    // Addresses entered here are the user's; none stays automatic.
+    peer.remove("autoAddress");
     const auto old = m_Peers;
     m_Peers[fp] = peer;
     if (!save()) { m_Peers = old; return reject(tr("Could not save device information. Please retry.")); }

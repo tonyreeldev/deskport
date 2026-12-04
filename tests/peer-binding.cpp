@@ -16,6 +16,7 @@
 #include <QUrlQuery>
 #include <QLockFile>
 #include "peermanager.h"
+#include "peermanager-link.h"
 #include "sessiongraph.h"
 #include "peerstore.h"
 #include "qmlcachekey.h"
@@ -1414,6 +1415,35 @@ private slots:
                  QStringList({"192.0.2.1", "2001:db8::1", "Desktop.example"}));
         QVERIFY(manager.editPeer("saved", "Desktop", "desktop.example", 48989, 48991));
         QVERIFY(!manager.peers().first().toMap().contains("addresses"));
+    }
+    void namedHostRemembersReachedAddress() {
+        using namespace PeerManagerDetail;
+        QCOMPARE(fallbackAddress(QHostAddress("::ffff:10.10.0.10")), QString("10.10.0.10"));
+        QVERIFY(fallbackAddress(QHostAddress::LocalHost).isEmpty());
+        QVERIFY(fallbackAddress(QHostAddress("fe80::1%en0")).isEmpty());
+        QVERIFY(fallbackAddress(QHostAddress("169.254.3.4")).isEmpty());
+        // A numeric primary entry needs no fallback.
+        QJsonObject numeric{{"address", "192.0.2.9"}};
+        QVERIFY(!rememberFallbackAddress(numeric, "192.0.2.10"));
+        // A name gains the reached address after the entered ones.
+        QJsonObject peer{{"address", "SERVER10"}, {"addresses", QJsonArray{"SERVER10", "vpn.example"}}};
+        QVERIFY(rememberFallbackAddress(peer, "10.10.0.10"));
+        QCOMPARE(peerAddresses(peer), QStringList({"SERVER10", "vpn.example", "10.10.0.10"}));
+        QCOMPARE(peer["autoAddress"].toString(), QString("10.10.0.10"));
+        QVERIFY(!rememberFallbackAddress(peer, "10.10.0.10"));
+        // A new lease replaces only the automatic entry.
+        QVERIFY(rememberFallbackAddress(peer, "10.10.0.20"));
+        QCOMPARE(peerAddresses(peer), QStringList({"SERVER10", "vpn.example", "10.10.0.20"}));
+        // An address the user entered is kept and never becomes automatic.
+        QJsonObject entered{{"address", "desk.local"}, {"addresses", QJsonArray{"desk.local", "10.0.0.5"}}};
+        QVERIFY(!rememberFallbackAddress(entered, "10.0.0.5"));
+        QVERIFY(!entered.contains("autoAddress"));
+        QVERIFY(rememberFallbackAddress(peer, "vpn.example"));
+        QCOMPARE(peerAddresses(peer), QStringList({"SERVER10", "vpn.example"}));
+        QVERIFY(!peer.contains("autoAddress"));
+        // The eight-entry limit of editPeer also bounds the automatic entry.
+        QJsonObject full{{"address", "a1"}, {"addresses", QJsonArray{"a1","a2","a3","a4","a5","a6","a7","a8"}}};
+        QVERIFY(!rememberFallbackAddress(full, "10.0.0.1"));
     }
     void fractionalOutputScale() {
         QCOMPARE(DeskPortDisplay::scaleForOutput({2880, 1620}, {1920, 1080}, 2.0), 1.5);

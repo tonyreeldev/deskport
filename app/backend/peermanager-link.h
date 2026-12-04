@@ -55,6 +55,38 @@ inline void setPeerAddresses(QJsonObject& peer, const QStringList& addresses) {
     if (addresses.size() > 1) peer["addresses"] = QJsonArray::fromStringList(addresses);
     else peer.remove("addresses");
 }
+// The literal a connection actually reached, when it is worth saving as an
+// endpoint: loopback and scoped link-local addresses do not work elsewhere.
+inline QString fallbackAddress(const QHostAddress& peerAddress) {
+    bool mapped = false;
+    const quint32 ipv4 = peerAddress.toIPv4Address(&mapped);
+    const QHostAddress address = mapped ? QHostAddress(ipv4) : peerAddress;
+    if (address.isNull() || address.isLoopback() || address.isLinkLocal() || !address.scopeId().isEmpty()) return {};
+    return address.toString();
+}
+// Keeps a host saved by DNS name reachable when the name stops resolving (a
+// LAN name the local resolver does not know, for example): the address the
+// name last reached follows the entered ones. Only the previous automatic
+// entry is replaced; addresses the user entered are never removed or retagged.
+// Returns whether the peer changed.
+inline bool rememberFallbackAddress(QJsonObject& peer, const QString& reached) {
+    // value(), not operator[]: reading a missing key must not insert it.
+    if (reached.isEmpty() || dnsName(peer.value("address").toString()).isEmpty()) return false;
+    const auto previous = peer.value("autoAddress").toString();
+    if (previous.compare(reached, Qt::CaseInsensitive) == 0) return false;
+    auto addresses = peerAddresses(peer);
+    const bool entered = addresses.contains(reached, Qt::CaseInsensitive);
+    // Already an entered address, or no room: only a stale automatic entry goes.
+    if ((entered || addresses.size() >= 8) && previous.isEmpty()) return false;
+    if (!previous.isEmpty()) addresses.removeAll(previous);
+    peer.remove("autoAddress");
+    if (!entered && addresses.size() < 8) {
+        addresses.append(reached);
+        peer["autoAddress"] = reached;
+    }
+    setPeerAddresses(peer, addresses);
+    return true;
+}
 }
 
 struct PeerManager::Link : QObject {
